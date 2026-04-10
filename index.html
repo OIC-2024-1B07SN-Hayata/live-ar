@@ -1,0 +1,728 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LIVE AR STAGE — 天体観測</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Noto+Serif+JP:wght@300;400&family=Space+Mono:wght@400;700&display=swap');
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    background: #000;
+    color: #fff;
+    font-family: 'Space Mono', monospace;
+    overflow: hidden;
+    user-select: none;
+  }
+
+  /* camera feed sits behind everything */
+  #cam-bg {
+    position: fixed;
+    inset: 0;
+    width: 100%; height: 100%;
+    object-fit: cover;
+    z-index: 0;
+    display: none; /* shown after permission granted */
+    transform: scaleX(-1); /* mirror for front cam; remove for rear */
+  }
+
+  #canvas-container {
+    position: fixed;
+    inset: 0;
+    z-index: 1;
+  }
+
+  canvas {
+    display: block;
+    width: 100% !important;
+    height: 100% !important;
+  }
+
+  /* ── UI overlay ── */
+  #ui {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 10;
+  }
+
+  /* top bar */
+  #topbar {
+    position: absolute;
+    top: 0; left: 0; right: 0;
+    padding: 18px 28px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: linear-gradient(to bottom, rgba(0,0,8,.85) 0%, transparent 100%);
+  }
+
+  .logo {
+    font-size: 11px;
+    letter-spacing: .35em;
+    color: rgba(255,255,255,.4);
+    text-transform: uppercase;
+  }
+
+  #live-badge {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 10px;
+    letter-spacing: .2em;
+    color: #ff4060;
+  }
+  #live-badge::before {
+    content: '';
+    width: 7px; height: 7px;
+    border-radius: 50%;
+    background: #ff4060;
+    box-shadow: 0 0 8px #ff4060;
+    animation: blink 1.2s ease-in-out infinite;
+  }
+  @keyframes blink { 0%,100%{opacity:1} 50%{opacity:.3} }
+
+  /* lyrics overlay */
+  #lyrics {
+    position: absolute;
+    bottom: 130px;
+    left: 50%;
+    transform: translateX(-50%);
+    text-align: center;
+    font-family: 'Noto Serif JP', serif;
+    font-size: clamp(16px, 3vw, 26px);
+    font-weight: 300;
+    letter-spacing: .18em;
+    line-height: 1.8;
+    color: rgba(255,255,255,0);
+    text-shadow:
+      0 0 30px rgba(120,180,255,.8),
+      0 0 60px rgba(80,140,255,.4);
+    transition: color .6s ease, opacity .6s ease;
+    white-space: nowrap;
+  }
+  #lyrics.visible {
+    color: rgba(255,255,255,.9);
+  }
+
+  /* control panel */
+  #panel {
+    position: absolute;
+    bottom: 0; left: 0; right: 0;
+    padding: 20px 28px 28px;
+    background: linear-gradient(to top, rgba(0,0,12,.92) 0%, transparent 100%);
+    display: flex;
+    align-items: flex-end;
+    gap: 20px;
+    pointer-events: all;
+  }
+
+  .effect-group {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .group-label {
+    font-size: 9px;
+    letter-spacing: .3em;
+    color: rgba(255,255,255,.3);
+    text-transform: uppercase;
+    margin-bottom: 2px;
+  }
+
+  .btn-row {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .effect-btn {
+    padding: 9px 16px;
+    border: 1px solid rgba(255,255,255,.15);
+    border-radius: 4px;
+    background: rgba(255,255,255,.04);
+    color: rgba(255,255,255,.65);
+    font-family: 'Space Mono', monospace;
+    font-size: 10px;
+    letter-spacing: .12em;
+    cursor: pointer;
+    transition: all .25s;
+    position: relative;
+    overflow: hidden;
+  }
+  .effect-btn::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: currentColor;
+    opacity: 0;
+    transition: opacity .2s;
+  }
+  .effect-btn:hover {
+    border-color: rgba(120,180,255,.5);
+    color: #fff;
+    box-shadow: 0 0 16px rgba(80,140,255,.2);
+  }
+  .effect-btn:hover::after { opacity: .05; }
+  .effect-btn.active {
+    border-color: rgba(120,200,255,.7);
+    color: #a0d4ff;
+    background: rgba(80,140,255,.12);
+    box-shadow: 0 0 20px rgba(80,160,255,.25);
+  }
+
+  .big-btn {
+    padding: 12px 24px;
+    background: rgba(255,60,90,.12);
+    border: 1px solid rgba(255,60,90,.4);
+    color: #ff8090;
+    font-size: 11px;
+    letter-spacing: .15em;
+    border-radius: 4px;
+    cursor: pointer;
+    font-family: 'Space Mono', monospace;
+    transition: all .25s;
+    pointer-events: all;
+  }
+  .big-btn:hover {
+    background: rgba(255,60,90,.2);
+    box-shadow: 0 0 24px rgba(255,60,90,.3);
+  }
+  .big-btn.playing {
+    background: rgba(60,200,120,.12);
+    border-color: rgba(60,200,120,.4);
+    color: #80ffb4;
+  }
+
+  /* VR hint */
+  #vr-hint {
+    position: absolute;
+    top: 18px;
+    right: 28px;
+    font-size: 9px;
+    letter-spacing: .2em;
+    color: rgba(255,255,255,.2);
+    text-align: right;
+    line-height: 1.7;
+    pointer-events: all;
+  }
+  #vr-btn, #ar-cam-btn {
+    display: block;
+    margin-top: 6px;
+    padding: 5px 12px;
+    border: 1px solid rgba(255,255,255,.15);
+    border-radius: 3px;
+    background: transparent;
+    color: rgba(255,255,255,.4);
+    font-family: 'Space Mono', monospace;
+    font-size: 9px;
+    letter-spacing: .15em;
+    cursor: pointer;
+    transition: all .25s;
+  }
+  #vr-btn:hover, #ar-cam-btn:hover {
+    border-color: rgba(255,255,255,.4);
+    color: rgba(255,255,255,.8);
+  }
+
+  /* beat flash */
+  #beat-flash {
+    position: fixed;
+    inset: 0;
+    background: radial-gradient(ellipse at 50% 60%, rgba(80,140,255,.25) 0%, transparent 70%);
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity .08s;
+  }
+  #beat-flash.flash { opacity: 1; }
+</style>
+</head>
+<body>
+
+<video id="cam-bg" autoplay playsinline muted></video>
+<div id="canvas-container"></div>
+<div id="beat-flash"></div>
+
+<div id="ui">
+  <div id="topbar">
+    <div class="logo">Live AR Stage — Demo</div>
+    <div id="live-badge">LIVE</div>
+  </div>
+
+  <div id="vr-hint">
+    カメラ映像の上にエフェクトを重ねるARモード
+    <button id="ar-cam-btn" onclick="startCamera()">📷 カメラAR</button>
+    <button id="vr-btn" onclick="enterVR()">⬡ WebXR VR</button>
+  </div>
+
+  <div id="lyrics"></div>
+
+  <div id="panel">
+    <div class="effect-group">
+      <div class="group-label">エフェクト</div>
+      <div class="btn-row">
+        <button class="effect-btn active" id="btn-meteor" onclick="toggleEffect('meteor',this)">流れ星</button>
+        <button class="effect-btn active" id="btn-beams" onclick="toggleEffect('beams',this)">光線</button>
+        <button class="effect-btn" id="btn-nebula" onclick="toggleEffect('nebula',this)">星雲</button>
+        <button class="effect-btn" id="btn-burst" onclick="triggerBurst()">★ バースト</button>
+      </div>
+    </div>
+
+    <div class="effect-group">
+      <div class="group-label">歌詞</div>
+      <div class="btn-row">
+        <button class="effect-btn" onclick="showLyric('光の束が走っていく')">L1</button>
+        <button class="effect-btn" onclick="showLyric('愛を叫んだ　くだらない')">L2</button>
+        <button class="effect-btn" onclick="showLyric('天体観測　夜の隙間に')">L3</button>
+        <button class="effect-btn" onclick="showLyric('見つけた光　君を照らす')">L4</button>
+      </div>
+    </div>
+
+    <div style="display:flex;flex-direction:column;gap:8px;pointer-events:all">
+      <div class="group-label" style="text-align:center">SYNC</div>
+      <button class="big-btn" id="play-btn" onclick="togglePlay()">▶ PLAY</button>
+    </div>
+  </div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+// ── State ──────────────────────────────────────────────
+const state = {
+  effects: { meteor: true, beams: false, nebula: false },
+  playing: false,
+  bpm: 138,
+  time: 0
+};
+
+// ── Scene Setup ────────────────────────────────────────
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.2;
+renderer.setClearColor(0x000000, 0); // fully transparent background
+document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+// no scene.background — camera video shows through the transparent canvas
+scene.fog = new THREE.FogExp2(0x000308, 0.012);
+
+const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 500);
+camera.position.set(0, 1.6, 0);
+
+// ── Stars (background) ────────────────────────────────
+const starGeo = new THREE.BufferGeometry();
+const starCount = 6000;
+const starPos = new Float32Array(starCount * 3);
+for (let i = 0; i < starCount; i++) {
+  const theta = Math.random() * Math.PI * 2;
+  const phi = Math.acos(2 * Math.random() - 1);
+  const r = 200 + Math.random() * 100;
+  starPos[i*3]   = r * Math.sin(phi) * Math.cos(theta);
+  starPos[i*3+1] = r * Math.sin(phi) * Math.sin(theta);
+  starPos[i*3+2] = r * Math.cos(phi);
+}
+starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+const starMat = new THREE.PointsMaterial({ color: 0xffffff, size: 0.5, sizeAttenuation: true, transparent: true, opacity: 0.7 });
+scene.add(new THREE.Points(starGeo, starMat));
+
+// ── Stage ground glow ─────────────────────────────────
+const groundGeo = new THREE.PlaneGeometry(60, 60);
+const groundMat = new THREE.MeshBasicMaterial({
+  color: 0x001020,
+  transparent: true, opacity: 0.6,
+  side: THREE.DoubleSide
+});
+const ground = new THREE.Mesh(groundGeo, groundMat);
+ground.rotation.x = -Math.PI / 2;
+ground.position.y = -1.5;
+scene.add(ground);
+
+// Stage glow light on floor
+const glowGeo = new THREE.CircleGeometry(8, 64);
+const glowMat = new THREE.MeshBasicMaterial({
+  color: 0x1040a0,
+  transparent: true, opacity: 0.3,
+  side: THREE.DoubleSide
+});
+const glow = new THREE.Mesh(glowGeo, glowMat);
+glow.rotation.x = -Math.PI / 2;
+glow.position.set(0, -1.48, -10);
+scene.add(glow);
+
+// ── Meteor System ────────────────────────────────────
+class MeteorSystem {
+  constructor() {
+    this.meteors = [];
+    this.group = new THREE.Group();
+    scene.add(this.group);
+  }
+
+  spawn(count = 1) {
+    for (let i = 0; i < count; i++) {
+      const points = [];
+      const start = new THREE.Vector3(
+        (Math.random() - .5) * 80,
+        20 + Math.random() * 30,
+        -30 - Math.random() * 40
+      );
+      const dir = new THREE.Vector3(
+        (Math.random() - .5) * .4 - .1,
+        -1,
+        .2 + Math.random() * .3
+      ).normalize();
+      const len = 6 + Math.random() * 8;
+      for (let t = 0; t <= 1; t += .1) {
+        points.push(start.clone().addScaledVector(dir, t * len));
+      }
+      const geo = new THREE.BufferGeometry().setFromPoints(points);
+      const hue = 0.55 + Math.random() * .15;
+      const mat = new THREE.LineBasicMaterial({
+        color: new THREE.Color().setHSL(hue, .9, .9),
+        transparent: true,
+        opacity: .9
+      });
+      const line = new THREE.Line(geo, mat);
+      this.group.add(line);
+      this.meteors.push({
+        line, start: start.clone(), dir,
+        speed: .3 + Math.random() * .5,
+        life: 0, maxLife: 1.8 + Math.random()
+      });
+    }
+  }
+
+  update(dt) {
+    if (state.effects.meteor && Math.random() < .04) this.spawn();
+
+    this.meteors = this.meteors.filter(m => {
+      m.life += dt;
+      const t = m.life / m.maxLife;
+      const pos = m.start.clone().addScaledVector(m.dir, m.life * m.speed * 20);
+      m.line.position.copy(pos).sub(m.start);
+      m.line.material.opacity = t < .2 ? t / .2 : 1 - (t - .2) / .8;
+      if (m.life > m.maxLife) {
+        this.group.remove(m.line);
+        m.line.geometry.dispose();
+        m.line.material.dispose();
+        return false;
+      }
+      return true;
+    });
+  }
+}
+
+// ── Beam System (光線 toward stage) ──────────────────
+class BeamSystem {
+  constructor() {
+    this.beams = [];
+    this.group = new THREE.Group();
+    scene.add(this.group);
+  }
+
+  spawn(count = 1) {
+    for (let i = 0; i < count; i++) {
+      const target = new THREE.Vector3((Math.random() - .5) * 3, 0, -10);
+      const origin = new THREE.Vector3(
+        (Math.random() - .5) * 60,
+        15 + Math.random() * 20,
+        -20 - Math.random() * 30
+      );
+      const geo = new THREE.BufferGeometry().setFromPoints([origin, target]);
+      const h = .55 + Math.random() * .2;
+      const mat = new THREE.LineBasicMaterial({
+        color: new THREE.Color().setHSL(h, 1, .85),
+        transparent: true, opacity: 0
+      });
+      const line = new THREE.Line(geo, mat);
+      this.group.add(line);
+      this.beams.push({ line, life: 0, maxLife: 1.5 + Math.random() * .5 });
+    }
+  }
+
+  update(dt) {
+    if (state.effects.beams && Math.random() < .06) this.spawn();
+
+    this.beams = this.beams.filter(b => {
+      b.life += dt;
+      const t = b.life / b.maxLife;
+      b.line.material.opacity = t < .3 ? (t / .3) * .8 : (1 - t) * .8;
+      if (b.life > b.maxLife) {
+        this.group.remove(b.line);
+        b.line.geometry.dispose();
+        b.line.material.dispose();
+        return false;
+      }
+      return true;
+    });
+  }
+}
+
+// ── Nebula / dust particles ───────────────────────────
+class NebulaSystem {
+  constructor() {
+    const count = 3000;
+    const positions = new Float32Array(count * 3);
+    const colors = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      positions[i*3]   = (Math.random() - .5) * 60;
+      positions[i*3+1] = (Math.random() - .5) * 30 + 5;
+      positions[i*3+2] = -10 - Math.random() * 40;
+      const c = new THREE.Color().setHSL(.6 + Math.random() * .15, .8, .5 + Math.random() * .3);
+      colors[i*3] = c.r; colors[i*3+1] = c.g; colors[i*3+2] = c.b;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    const mat = new THREE.PointsMaterial({ vertexColors: true, size: .25, sizeAttenuation: true, transparent: true, opacity: 0 });
+    this.particles = new THREE.Points(geo, mat);
+    scene.add(this.particles);
+  }
+
+  update(dt) {
+    const target = state.effects.nebula ? .45 : 0;
+    this.particles.material.opacity += (target - this.particles.material.opacity) * dt * 2;
+    this.particles.rotation.y += dt * .004;
+  }
+}
+
+// ── Burst effect ──────────────────────────────────────
+class BurstSystem {
+  constructor() {
+    this.group = new THREE.Group();
+    scene.add(this.group);
+    this.particles = [];
+  }
+
+  trigger() {
+    const count = 200;
+    const geo = new THREE.BufferGeometry();
+    const pos = new Float32Array(count * 3);
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    const mat = new THREE.PointsMaterial({
+      color: new THREE.Color().setHSL(.15 + Math.random() * .1, 1, .9),
+      size: .4, transparent: true, opacity: 1, sizeAttenuation: true
+    });
+    const pts = new THREE.Points(geo, mat);
+    pts.position.set((Math.random()-.5)*6, 1, -10);
+    this.group.add(pts);
+    const velocities = Array.from({length: count}, () => new THREE.Vector3(
+      (Math.random()-.5)*12,
+      Math.random()*10 + 2,
+      (Math.random()-.5)*8
+    ));
+    this.particles.push({ pts, geo, velocities, life: 0, maxLife: 2 });
+
+    // Beat flash
+    const flash = document.getElementById('beat-flash');
+    flash.classList.add('flash');
+    setTimeout(() => flash.classList.remove('flash'), 80);
+  }
+
+  update(dt) {
+    this.particles = this.particles.filter(p => {
+      p.life += dt;
+      const t = p.life / p.maxLife;
+      p.pts.material.opacity = 1 - t;
+      const pos = p.geo.attributes.position.array;
+      for (let i = 0; i < pos.length / 3; i++) {
+        const v = p.velocities[i];
+        pos[i*3]   += v.x * dt;
+        pos[i*3+1] += (v.y - 9.8 * p.life) * dt;
+        pos[i*3+2] += v.z * dt;
+      }
+      p.geo.attributes.position.needsUpdate = true;
+      if (p.life > p.maxLife) {
+        this.group.remove(p.pts);
+        p.pts.geometry.dispose();
+        p.pts.material.dispose();
+        return false;
+      }
+      return true;
+    });
+  }
+}
+
+// ── Auto-sequence ─────────────────────────────────────
+const lyricsSeq = [
+  { time: 2,  text: '光の束が走っていく' },
+  { time: 5,  text: '愛を叫んだ　くだらない' },
+  { time: 9,  text: '天体観測　夜の隙間に' },
+  { time: 13, text: '見つけた光　君を照らす' },
+  { time: 17, text: '流れ星になれたなら' },
+  { time: 21, text: '僕らの声が届くまで' },
+];
+let seqIndex = 0;
+let playTime = 0;
+let lastBeat = 0;
+
+// ── Init systems ──────────────────────────────────────
+const meteorSys = new MeteorSystem();
+const beamSys   = new BeamSystem();
+const nebulaSys = new NebulaSystem();
+const burstSys  = new BurstSystem();
+
+// Initial spawn
+meteorSys.spawn(5);
+
+// ── Camera drift ──────────────────────────────────────
+let camTime = 0;
+
+// ── Render loop ───────────────────────────────────────
+const clock = new THREE.Clock();
+
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), .05);
+  state.time += dt;
+  camTime += dt;
+
+  // gentle camera sway
+  camera.position.x = Math.sin(camTime * .07) * 0.4;
+  camera.position.y = 1.6 + Math.sin(camTime * .11) * 0.12;
+  camera.rotation.y = Math.sin(camTime * .06) * 0.04;
+
+  meteorSys.update(dt);
+  beamSys.update(dt);
+  nebulaSys.update(dt);
+  burstSys.update(dt);
+
+  // star twinkle
+  starMat.opacity = .55 + Math.sin(state.time * 1.3) * .15;
+
+  // stage glow pulse
+  glowMat.opacity = .2 + Math.sin(state.time * 2.1) * .1;
+
+  // auto play sequence
+  if (state.playing) {
+    playTime += dt;
+    const beatInterval = 60 / state.bpm;
+    if (playTime - lastBeat > beatInterval) {
+      lastBeat = playTime;
+      if (state.effects.beams && Math.random() < .5) beamSys.spawn(2);
+      if (state.effects.meteor && Math.random() < .3) meteorSys.spawn(2);
+    }
+    if (seqIndex < lyricsSeq.length && playTime >= lyricsSeq[seqIndex].time) {
+      showLyric(lyricsSeq[seqIndex].text);
+      seqIndex++;
+    }
+  }
+
+  renderer.render(scene, camera);
+}
+animate();
+
+// ── Controls ─────────────────────────────────────────
+function toggleEffect(name, btn) {
+  state.effects[name] = !state.effects[name];
+  btn.classList.toggle('active', state.effects[name]);
+}
+
+function triggerBurst() {
+  burstSys.trigger();
+  burstSys.trigger();
+}
+
+function showLyric(text) {
+  const el = document.getElementById('lyrics');
+  el.classList.remove('visible');
+  setTimeout(() => {
+    el.textContent = text;
+    el.classList.add('visible');
+    clearTimeout(el._timer);
+    el._timer = setTimeout(() => el.classList.remove('visible'), 3200);
+  }, 200);
+}
+
+function togglePlay() {
+  state.playing = !state.playing;
+  const btn = document.getElementById('play-btn');
+  btn.textContent = state.playing ? '■ STOP' : '▶ PLAY';
+  btn.classList.toggle('playing', state.playing);
+  if (state.playing) {
+    playTime = 0;
+    seqIndex = 0;
+    lastBeat = 0;
+    // kick off some beams
+    state.effects.beams = true;
+    document.getElementById('btn-beams').classList.add('active');
+  }
+}
+
+// ── Camera AR ─────────────────────────────────────────
+async function startCamera() {
+  const video = document.getElementById('cam-bg');
+  const btn = document.getElementById('ar-cam-btn');
+  if (video.srcObject) {
+    // toggle off
+    video.srcObject.getTracks().forEach(t => t.stop());
+    video.srcObject = null;
+    video.style.display = 'none';
+    btn.textContent = '📷 カメラAR';
+    btn.style.color = '';
+    return;
+  }
+  try {
+    // prefer rear camera for ライブ撮影; fallback to any
+    const constraints = {
+      video: {
+        facingMode: { ideal: 'environment' },
+        width: { ideal: 1920 }, height: { ideal: 1080 }
+      }
+    };
+    const stream = await navigator.mediaDevices.getUserMedia(constraints);
+    video.srcObject = stream;
+    video.style.display = 'block';
+    // rear cam — don't mirror
+    const track = stream.getVideoTracks()[0];
+    const facing = track.getSettings().facingMode;
+    video.style.transform = facing === 'user' ? 'scaleX(-1)' : 'none';
+    btn.textContent = '📷 カメラOFF';
+    btn.style.color = '#80ffb4';
+  } catch(e) {
+    alert('カメラへのアクセスが許可されていません。\nブラウザの設定でカメラを許可してください。');
+  }
+}
+
+function enterVR() {
+  if (!navigator.xr) {
+    alert('このブラウザはWebXRに対応していません。\nMeta Quest Browser か Android Chrome でお試しください。');
+    return;
+  }
+  // Try AR session first (passthrough), fall back to VR
+  const tryAR = navigator.xr.isSessionSupported('immersive-ar');
+  const tryVR = navigator.xr.isSessionSupported('immersive-vr');
+  Promise.all([tryAR, tryVR]).then(([arOk, vrOk]) => {
+    const mode = arOk ? 'immersive-ar' : vrOk ? 'immersive-vr' : null;
+    if (!mode) { alert('VR/ARデバイスが検出されませんでした。'); return; }
+    renderer.xr.enabled = true;
+    navigator.xr.requestSession(mode, {
+      optionalFeatures: ['local-floor', 'bounded-floor']
+    }).then(session => {
+      renderer.xr.setSession(session);
+    });
+  });
+}
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+// keyboard shortcuts
+document.addEventListener('keydown', e => {
+  if (e.key === ' ') { e.preventDefault(); togglePlay(); }
+  if (e.key === 'b') triggerBurst();
+  if (e.key === '1') document.getElementById('btn-meteor').click();
+  if (e.key === '2') document.getElementById('btn-beams').click();
+  if (e.key === '3') document.getElementById('btn-nebula').click();
+});
+</script>
+</body>
+</html>
