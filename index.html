@@ -283,6 +283,11 @@
     </div>
 
     <div style="display:flex;flex-direction:column;gap:8px;pointer-events:all">
+      <div class="group-label" style="text-align:center">HAND</div>
+      <button class="effect-btn" id="hand-btn" onclick="toggleHandTracking()">✋ 手検出</button>
+    </div>
+
+    <div style="display:flex;flex-direction:column;gap:8px;pointer-events:all">
       <div class="group-label" style="text-align:center">SYNC</div>
       <button class="big-btn" id="play-btn" onclick="togglePlay()">▶ PLAY</button>
     </div>
@@ -290,6 +295,8 @@
 </div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1646424915/hands.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils@0.3.1640029074/camera_utils.js" crossorigin="anonymous"></script>
 <script>
 // ── State ──────────────────────────────────────────────
 const state = {
@@ -500,16 +507,20 @@ class BurstSystem {
   }
 
   trigger() {
+    this.triggerAt(new THREE.Vector3((Math.random()-.5)*6, 1, -10));
+  }
+
+  triggerAt(worldPos) {
     const count = 200;
     const geo = new THREE.BufferGeometry();
-    const pos = new Float32Array(count * 3);
-    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    const arr = new Float32Array(count * 3);
+    geo.setAttribute('position', new THREE.BufferAttribute(arr, 3));
     const mat = new THREE.PointsMaterial({
       color: new THREE.Color().setHSL(.15 + Math.random() * .1, 1, .9),
       size: .4, transparent: true, opacity: 1, sizeAttenuation: true
     });
     const pts = new THREE.Points(geo, mat);
-    pts.position.set((Math.random()-.5)*6, 1, -10);
+    pts.position.copy(worldPos);
     this.group.add(pts);
     const velocities = Array.from({length: count}, () => new THREE.Vector3(
       (Math.random()-.5)*12,
@@ -709,7 +720,150 @@ function enterVR() {
   });
 }
 
-window.addEventListener('resize', () => {
+// ── Hand Tracking (MediaPipe) ──────────────────────────
+let handCamera = null;
+let handsModel = null;
+let handTrackingActive = false;
+
+// hidden canvas for mediapipe to process frames
+const mpCanvas = document.createElement('canvas');
+mpCanvas.style.display = 'none';
+document.body.appendChild(mpCanvas);
+
+// overlay canvas to draw hand skeleton (optional debug)
+const handOverlay = document.createElement('canvas');
+handOverlay.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;z-index:5;pointer-events:none;';
+document.body.appendChild(handOverlay);
+const hCtx = handOverlay.getContext('2d');
+
+// track previous wrist positions to detect movement speed
+const prevWrist = {};  // handIndex -> {x, y, time}
+let lastBurstTime = 0;
+
+function onHandResults(results) {
+  // resize overlay to match window
+  handOverlay.width = window.innerWidth;
+  handOverlay.height = window.innerHeight;
+  hCtx.clearRect(0, 0, handOverlay.width, handOverlay.height);
+
+  if (!results.multiHandLandmarks || results.multiHandLandmarks.length === 0) return;
+
+  results.multiHandLandmarks.forEach((landmarks, idx) => {
+    // wrist = landmark 0, middle finger tip = landmark 12
+    const wrist = landmarks[0];
+    const tip   = landmarks[12];
+
+    // convert normalized coords to screen coords
+    const sx = (1 - wrist.x) * window.innerWidth;  // mirror X
+    const sy = wrist.y * window.innerHeight;
+
+    const now = performance.now();
+    const prev = prevWrist[idx];
+
+    if (prev) {
+      const dx = sx - prev.x;
+      const dy = sy - prev.y;
+      const dt = now - prev.time;
+      const speed = Math.sqrt(dx*dx + dy*dy) / dt; // px/ms
+
+      // trigger burst when hand moves fast enough, throttled to 300ms
+      if (speed > 1.2 && now - lastBurstTime > 300) {
+        lastBurstTime = now;
+        // fire burst at finger tip position in 3D space
+        burstAtScreen(
+          (1 - tip.x) * window.innerWidth,
+          tip.y * window.innerHeight
+        );
+      }
+    }
+    prevWrist[idx] = { x: sx, y: sy, time: now };
+
+    // draw simple dot at wrist
+    hCtx.beginPath();
+    hCtx.arc(sx, sy, 8, 0, Math.PI * 2);
+    hCtx.fillStyle = 'rgba(120,200,255,0.7)';
+    hCtx.fill();
+
+    // draw dot at fingertip
+    const tx = (1 - tip.x) * window.innerWidth;
+    const ty = tip.y * window.innerHeight;
+    hCtx.beginPath();
+    hCtx.arc(tx, ty, 6, 0, Math.PI * 2);
+    hCtx.fillStyle = 'rgba(255,180,80,0.9)';
+    hCtx.fill();
+
+    // draw line wrist→tip
+    hCtx.beginPath();
+    hCtx.moveTo(sx, sy);
+    hCtx.lineTo(tx, ty);
+    hCtx.strokeStyle = 'rgba(120,200,255,0.35)';
+    hCtx.lineWidth = 2;
+    hCtx.stroke();
+  });
+}
+
+// fire burst at a 2D screen position projected into 3D
+function burstAtScreen(screenX, screenY) {
+  // convert screen → NDC
+  const ndc = new THREE.Vector2(
+    (screenX / window.innerWidth) * 2 - 1,
+    -(screenY / window.innerHeight) * 2 + 1
+  );
+  // ray from camera
+  const ray = new THREE.Raycaster();
+  ray.setFromCamera(ndc, camera);
+  // place burst 12 units in front of camera
+  const point = ray.ray.at(12, new THREE.Vector3());
+  burstSys.triggerAt(point);
+
+  // beat flash
+  const flash = document.getElementById('beat-flash');
+  flash.classList.add('flash');
+  setTimeout(() => flash.classList.remove('flash'), 80);
+}
+
+async function toggleHandTracking() {
+  const btn = document.getElementById('hand-btn');
+
+  if (handTrackingActive) {
+    handTrackingActive = false;
+    if (handCamera) { handCamera.stop(); handCamera = null; }
+    handOverlay.getContext('2d').clearRect(0, 0, handOverlay.width, handOverlay.height);
+    btn.classList.remove('active');
+    btn.textContent = '✋ 手検出';
+    return;
+  }
+
+  btn.textContent = '読み込み中...';
+
+  // make sure camera is on
+  const video = document.getElementById('cam-bg');
+  if (!video.srcObject) await startCamera();
+  if (!video.srcObject) return; // permission denied
+
+  // init MediaPipe Hands
+  handsModel = new Hands({
+    locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1646424915/${f}`
+  });
+  handsModel.setOptions({
+    maxNumHands: 2,
+    modelComplexity: 1,
+    minDetectionConfidence: 0.7,
+    minTrackingConfidence: 0.5
+  });
+  handsModel.onResults(onHandResults);
+
+  handCamera = new Camera(video, {
+    onFrame: async () => { await handsModel.send({ image: video }); },
+    width: 640, height: 360
+  });
+  await handCamera.start();
+
+  handTrackingActive = true;
+  btn.classList.add('active');
+  btn.textContent = '✋ 手検出ON';
+}
+
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
